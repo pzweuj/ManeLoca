@@ -20,7 +20,8 @@ interface ExportButtonProps {
       const url = URL.createObjectURL(blob)
       const link = document.createElement('a')
       link.href = url
-      link.download = `maneloca_${version}_${new Date().toISOString()}.tsv`
+      const timestamp = new Date().toISOString().replace(/[:.]/g, '-')
+      link.download = `maneloca_${version}_${timestamp}.tsv`
       link.click()
       URL.revokeObjectURL(url)
     }

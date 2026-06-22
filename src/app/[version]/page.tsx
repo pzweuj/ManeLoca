@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useMemo, useCallback } from 'react'
 import { useParams, useRouter } from 'next/navigation'
 import { DataTable } from '../components/DataTable/Table'
 import { loadBedData } from '../lib/data'
@@ -22,7 +22,7 @@ function Pagination({
   const [jumpPage, setJumpPage] = useState('')
 
   const handleJump = () => {
-    const page = parseInt(jumpPage)
+    const page = parseInt(jumpPage, 10)
     if (page >= 1 && page <= totalPages) {
       onPageChange(page)
     }
@@ -59,6 +59,7 @@ function Pagination({
       <button
         onClick={() => onPageChange(Math.max(1, currentPage - 1))}
         disabled={currentPage === 1}
+        aria-label="Previous page"
         className="px-3 py-1 rounded bg-gray-200 hover:bg-gray-300 disabled:opacity-50"
       >
         &lt;
@@ -69,6 +70,8 @@ function Pagination({
           key={index}
           onClick={() => typeof page === 'number' && onPageChange(page)}
           disabled={page === '...'}
+          aria-label={typeof page === 'number' ? `Page ${page}` : undefined}
+          aria-current={currentPage === page ? 'page' : undefined}
           className={`px-3 py-1 rounded ${
             currentPage === page
               ? 'bg-blue-500 text-white'
@@ -82,6 +85,7 @@ function Pagination({
       <button
         onClick={() => onPageChange(Math.min(totalPages, currentPage + 1))}
         disabled={currentPage === totalPages}
+        aria-label="Next page"
         className="px-3 py-1 rounded bg-gray-200 hover:bg-gray-300 disabled:opacity-50"
       >
         &gt;
@@ -96,6 +100,7 @@ function Pagination({
           onChange={e => setJumpPage(e.target.value)}
           className="w-20 px-2 py-1 border rounded"
           placeholder="Page"
+          aria-label="Jump to page"
         />
         <button
           onClick={handleJump}
@@ -118,19 +123,24 @@ export default function VersionPage() {
   const [exactMatchModes, setExactMatchModes] = useState<Record<string, boolean>>({})
   const [searchResult, setSearchResult] = useState<BedData[]>([])
   const [isLoading, setIsLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
 
   const pageSize = 20
 
-  // 从URL参数获取版本，如果无效则重定向到grch37
-  const version = (() => {
+  // 从URL参数计算版本，无效时返回 null
+  const version = useMemo(() => {
     const versionParam = params?.version as string
-    if (versionParam === 'grch37') return 'GRCh37'
-    if (versionParam === 'grch38') return 'GRCh38'
-    
-    // 如果版本无效，重定向到grch37
-    router.replace('/grch37')
-    return 'GRCh37'
-  })()
+    if (versionParam === 'grch37') return 'GRCh37' as const
+    if (versionParam === 'grch38') return 'GRCh38' as const
+    return null
+  }, [params?.version])
+
+  // 无效版本时重定向（在 useEffect 中处理，避免渲染副作用）
+  useEffect(() => {
+    if (version === null) {
+      router.replace('/grch37')
+    }
+  }, [version, router])
 
   // 处理版本切换
   const handleVersionChange = (newVersion: 'GRCh37' | 'GRCh38') => {
@@ -140,26 +150,41 @@ export default function VersionPage() {
 
   // 加载数据的useEffect - 只在版本变化时触发
   useEffect(() => {
+    if (!version) return
+
+    const abortController = new AbortController()
+    let isMounted = true
+
     const loadData = async () => {
       setIsLoading(true)
+      setError(null)
       try {
         const data = await loadBedData(version)
+        if (!isMounted) return
         setAllData(data)
-        // 重置搜索结果和筛选器
         setSearchResult([])
         setColumnFilters({})
         setExactMatchModes({})
         setCurrentPage(1)
-      } catch (error) {
-        console.error('Failed to load data:', error)
+      } catch (err) {
+        if (!isMounted) return
+        console.error('Failed to load data:', err)
+        setError(err instanceof Error ? err.message : 'Failed to load data')
       } finally {
-        setIsLoading(false)
+        if (isMounted) {
+          setIsLoading(false)
+        }
       }
     }
     loadData()
+
+    return () => {
+      isMounted = false
+      abortController.abort()
+    }
   }, [version])
 
-  // 处理数据筛选的useEffect - 只在相关状态变化时触发
+  // 处理数据筛选的useEffect
   useEffect(() => {
     if (isLoading) return
 
@@ -172,7 +197,7 @@ export default function VersionPage() {
         filtered = filtered.filter(item => {
           const itemValue = String(item[columnId as keyof BedData])
           const filterValue = value
-          
+
           if (isExactMatch) {
             return itemValue.toLowerCase() === filterValue.toLowerCase()
           } else {
@@ -184,8 +209,8 @@ export default function VersionPage() {
 
     // 如果存在坐标搜索结果，则应用坐标搜索
     if (searchResult.length > 0) {
-      filtered = filtered.filter(item => 
-        searchResult.some(result => 
+      filtered = filtered.filter(item =>
+        searchResult.some(result =>
           result.chrom === item.chrom &&
           result.start === item.start &&
           result.end === item.end
@@ -197,30 +222,30 @@ export default function VersionPage() {
 
     // 重新计算总页数并调整当前页
     const totalPages = Math.ceil(filtered.length / pageSize)
-    if (currentPage > totalPages && totalPages > 0) {
-      setCurrentPage(totalPages)
-    } else if (filtered.length === 0) {
-      setCurrentPage(1)
-    }
+    setCurrentPage(prev => {
+      if (prev > totalPages && totalPages > 0) return totalPages
+      if (filtered.length === 0) return 1
+      return prev
+    })
   }, [allData, columnFilters, exactMatchModes, searchResult, isLoading])
 
-  const handleColumnFilter = (columnId: string, value: string) => {
+  const handleColumnFilter = useCallback((columnId: string, value: string) => {
     setColumnFilters(prev => ({
       ...prev,
       [columnId]: value
     }))
-    setCurrentPage(1) // 重置到第一页
-  }
+    setCurrentPage(1)
+  }, [])
 
-  const handleExactMatchToggle = (columnId: string, isExact: boolean) => {
+  const handleExactMatchToggle = useCallback((columnId: string, isExact: boolean) => {
     setExactMatchModes(prev => ({
       ...prev,
       [columnId]: isExact
     }))
-    setCurrentPage(1) // 重置到第一页
-  }
+    setCurrentPage(1)
+  }, [])
 
-  const handleCoordinateSearch = (chrom: string, pos: number, resetPage: boolean) => {
+  const handleCoordinateSearch = useCallback((chrom: string, pos: number, resetPage: boolean) => {
     if (chrom && pos > 0) {
       const result = allData
         .filter(item => item.chrom === chrom && item.start <= pos && item.end >= pos)
@@ -232,16 +257,41 @@ export default function VersionPage() {
         setCurrentPage(1)
       }
     } else {
-      // 清空搜索时恢复所有数据
       setSearchResult([])
     }
-  }
+  }, [allData])
 
   const totalPages = Math.ceil(filteredData.length / pageSize)
   const paginatedData = filteredData.slice(
     (currentPage - 1) * pageSize,
     currentPage * pageSize
   )
+
+  // 无效版本时显示 loading（等待重定向）
+  if (!version) {
+    return (
+      <main className="container mx-auto p-4 h-screen flex flex-col items-center justify-center">
+        <div className="text-lg">Redirecting...</div>
+      </main>
+    )
+  }
+
+  // 错误状态
+  if (error) {
+    return (
+      <main className="container mx-auto p-4 h-screen flex flex-col items-center justify-center">
+        <div className="text-center">
+          <div className="text-lg text-red-600 mb-4">{error}</div>
+          <button
+            onClick={() => window.location.reload()}
+            className="px-4 py-2 bg-blue-500 text-white rounded hover:bg-blue-600"
+          >
+            Retry
+          </button>
+        </div>
+      </main>
+    )
+  }
 
   if (isLoading) {
     return (
@@ -264,7 +314,7 @@ export default function VersionPage() {
           >
             <FaGithub className="w-6 h-6" />
           </a>
-          <VersionSwitch 
+          <VersionSwitch
             version={version}
             onVersionChange={handleVersionChange}
           />
@@ -275,14 +325,14 @@ export default function VersionPage() {
         <div className="flex-1">
           <div className="flex justify-between items-center gap-4">
             <div className="flex-1">
-              <CoordinateSearch 
-                onSearch={handleCoordinateSearch} 
+              <CoordinateSearch
+                onSearch={handleCoordinateSearch}
                 className="h-[42px]"
               />
             </div>
             <div className="flex-shrink-0">
-              <ExportButton 
-                data={filteredData} 
+              <ExportButton
+                data={filteredData}
                 version={version}
                 className="h-[42px]"
               />
@@ -296,7 +346,7 @@ export default function VersionPage() {
         <div className="h-full flex flex-col">
           <div className="flex-1 overflow-auto scrollbar-thin scrollbar-thumb-gray-300 scrollbar-track-gray-100">
             <div className="min-w-[800px]">
-              <DataTable 
+              <DataTable
                 data={paginatedData}
                 onColumnFilter={handleColumnFilter}
                 onExactMatchToggle={handleExactMatchToggle}

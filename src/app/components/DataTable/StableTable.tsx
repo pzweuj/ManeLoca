@@ -15,7 +15,7 @@ interface StableTableProps<TData> {
   exactMatchModes: Record<string, boolean>
 }
 
-export function StableTable<TData extends Record<string, unknown>>({
+export function StableTable<TData extends object>({
   columns,
   data,
   onColumnFilter,
@@ -24,44 +24,50 @@ export function StableTable<TData extends Record<string, unknown>>({
 }: StableTableProps<TData>) {
   const tbodyRef = useRef<HTMLTableSectionElement>(null)
   const rowRefs = useRef<Map<string, HTMLTableRowElement>>(new Map())
-  const filterTimeoutRef = useRef<NodeJS.Timeout>()
+  const filterTimeoutRef = useRef<NodeJS.Timeout>(undefined)
+
+  // 生成稳定的行 ID（基于数据内容而非 JSON.stringify）
+  const getRowId = useCallback((item: TData, index: number) => {
+    const record = item as Record<string, unknown>
+    const chrom = String(record.chrom || '')
+    const start = String(record.start || '')
+    const end = String(record.end || '')
+    return `row-${index}-${chrom}-${start}-${end}`
+  }, [])
 
   // Create stable row elements that persist across renders
   const createRowElement = useCallback((item: TData, index: number) => {
-    const rowId = `row-${index}-${JSON.stringify(item).slice(0, 50)}`
-    
+    const rowId = getRowId(item, index)
+    const record = item as Record<string, unknown>
+
     if (rowRefs.current.has(rowId)) {
       return rowRefs.current.get(rowId)!
     }
 
     const row = document.createElement('tr')
-    row.className = 'border-b hover:bg-gray-50'
+    row.className = 'border-b hover:bg-gray-50 select-text'
     row.setAttribute('data-row-id', rowId)
-    
-    // Make text selectable
-    row.style.userSelect = 'text'
-    row.style.webkitUserSelect = 'text'
-    
+
     columns.forEach((column) => {
       const cell = document.createElement('td')
-      cell.className = 'px-4 py-2 whitespace-nowrap'
-      cell.style.userSelect = 'text'
-      cell.style.webkitUserSelect = 'text'
-      cell.textContent = String(item[column.accessorKey] || '')
+      cell.className = 'px-4 py-2 whitespace-nowrap select-text'
+      cell.textContent = String(record[column.accessorKey] || '')
       row.appendChild(cell)
     })
 
     rowRefs.current.set(rowId, row)
     return row
-  }, [columns])
+  }, [columns, getRowId])
 
   // Update table body without destroying DOM nodes
   const updateTableBody = useCallback(() => {
     if (!tbodyRef.current) return
 
-    // Clear current display
     const tbody = tbodyRef.current
-    
+
+    // 构建当前页面需要的行 ID 集合
+    const activeRowIds = new Set<string>()
+
     // Hide all existing rows first
     Array.from(tbody.children).forEach(child => {
       if (child instanceof HTMLElement) {
@@ -71,25 +77,36 @@ export function StableTable<TData extends Record<string, unknown>>({
 
     // Show/create rows for current data
     data.forEach((item, index) => {
+      const record = item as Record<string, unknown>
+      const rowId = getRowId(item, index)
+      activeRowIds.add(rowId)
       const row = createRowElement(item, index)
-      
+
       // Update cell contents if data changed
       columns.forEach((column, colIndex) => {
         const cell = row.children[colIndex] as HTMLTableCellElement
         if (cell) {
-          const newValue = String(item[column.accessorKey] || '')
+          const newValue = String(record[column.accessorKey] || '')
           if (cell.textContent !== newValue) {
             cell.textContent = newValue
           }
         }
       })
 
-      // Show the row
       row.style.display = ''
-      
-      // Append to tbody if not already there
+
       if (!tbody.contains(row)) {
         tbody.appendChild(row)
+      }
+    })
+
+    // 清理不再需要的旧行引用（防止内存泄漏）
+    rowRefs.current.forEach((row, id) => {
+      if (!activeRowIds.has(id)) {
+        if (row.parentNode) {
+          row.parentNode.removeChild(row)
+        }
+        rowRefs.current.delete(id)
       }
     })
 
@@ -113,7 +130,7 @@ export function StableTable<TData extends Record<string, unknown>>({
         noDataRow.style.display = 'none'
       }
     }
-  }, [data, columns, createRowElement])
+  }, [data, columns, createRowElement, getRowId])
 
   // Update table when data changes
   useEffect(() => {
@@ -125,7 +142,7 @@ export function StableTable<TData extends Record<string, unknown>>({
     if (filterTimeoutRef.current) {
       clearTimeout(filterTimeoutRef.current)
     }
-    
+
     filterTimeoutRef.current = setTimeout(() => {
       onColumnFilter(columnId, value)
     }, 150)
@@ -154,9 +171,9 @@ export function StableTable<TData extends Record<string, unknown>>({
                               onExactMatchToggle(column.id, !exactMatchModes[column.id])
                             }
                           }}
-                          className="w-full px-2 py-1 pr-8 border rounded text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                          style={{ userSelect: 'text' }}
+                          className="w-full px-2 py-1 pr-8 border rounded text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent select-text"
                           placeholder="Filter..."
+                          aria-label={`Filter ${column.header}`}
                         />
                         <button
                           onClick={() => onExactMatchToggle(column.id, !exactMatchModes[column.id])}
@@ -166,6 +183,7 @@ export function StableTable<TData extends Record<string, unknown>>({
                               : 'bg-gray-100 text-gray-500 hover:bg-gray-200'
                           }`}
                           title={exactMatchModes[column.id] ? 'Exact Match Mode' : 'Fuzzy Match Mode'}
+                          aria-label={exactMatchModes[column.id] ? `Switch ${column.header} to fuzzy match` : `Switch ${column.header} to exact match`}
                         >
                           {exactMatchModes[column.id] ? (
                             <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 20 20">
@@ -184,7 +202,7 @@ export function StableTable<TData extends Record<string, unknown>>({
               ))}
             </tr>
           </thead>
-          <tbody ref={tbodyRef} style={{ userSelect: 'text' }}>
+          <tbody ref={tbodyRef} className="select-text">
             {/* Rows will be managed by DOM manipulation */}
           </tbody>
         </table>
