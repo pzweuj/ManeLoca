@@ -150,12 +150,12 @@ export function StableTable<TData extends object>({
 
   return (
     <div className="space-y-4">
-      <div className="rounded-md border overflow-hidden">
+      <div className="rounded-md border">
         <table className="w-full table-auto">
-          <thead className="bg-gray-100 sticky top-0">
+          <thead className="bg-gray-100">
             <tr>
               {columns.map((column) => (
-                <th key={column.id} className="px-4 py-2 whitespace-nowrap">
+                <th key={column.id} className="sticky top-0 z-10 bg-gray-100 px-4 py-2 whitespace-nowrap">
                   <div className="text-left">
                     {column.header}
                   </div>
