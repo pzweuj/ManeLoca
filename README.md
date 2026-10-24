@@ -6,8 +6,6 @@ ManeLoca (MANE Locus) is a web tool that helps locate genomic coordinates within
 
 Use [ManeLoca Online](https://maneloca.biotools.space/) 
 
-or [Install in windows](https://github.com/pzweuj/ManeLoca/releases)
-
 ## Overview
 
 ManeLoca is a React-based web application that allows users to easily find the corresponding position in MANE Select transcripts given a genomic coordinate. MANE (Matched Annotation from NCBI and EMBL-EBI) Select transcripts represent a high-confidence set of human transcript annotations agreed upon by both NCBI and Ensembl.
@@ -37,6 +35,8 @@ npm run dev
 ## Shot
 ![preview](preview_shot.png)
 
+## Link
+[ManeSelectBed](https://github.com/pzweuj/ManeSelectBed)
 
 
 
