@@ -1,14 +1,15 @@
 'use client'
 
-import { useEffect, useState, useMemo, useCallback } from 'react'
+import { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react'
 import { useParams, useRouter } from 'next/navigation'
-import { DataTable } from '../components/DataTable/Table'
-import { loadBedData } from '../lib/data'
-import { VersionSwitch } from '../components/VersionSwitch'
-import { BedData } from '../lib/types'
-import { CoordinateSearch } from '../components/CoordinateSearch'
 import { FaGithub } from 'react-icons/fa'
+import { DataTable } from '../components/DataTable/Table'
+import { VersionSwitch } from '../components/VersionSwitch'
+import { CoordinateSearch } from '../components/CoordinateSearch'
 import { ExportButton } from '../components/ExportButton'
+import { findCoordinateMatches, loadBedData } from '../lib/data'
+import type { BedDataset } from '../lib/data'
+import type { BedData, Coordinate } from '../lib/types'
 
 function Pagination({
   currentPage,
@@ -116,155 +117,87 @@ function Pagination({
 export default function VersionPage() {
   const params = useParams()
   const router = useRouter()
-  const [allData, setAllData] = useState<BedData[]>([])
-  const [filteredData, setFilteredData] = useState<BedData[]>([])
-  const [currentPage, setCurrentPage] = useState(1)
+  const version = params?.version === 'grch37' ? 'GRCh37' : params?.version === 'grch38' ? 'GRCh38' : null
+  const [dataset, setDataset] = useState<BedDataset | null>(null)
+  const [requestedPage, setCurrentPage] = useState(1)
   const [columnFilters, setColumnFilters] = useState<Record<string, string>>({})
   const [exactMatchModes, setExactMatchModes] = useState<Record<string, boolean>>({})
-  const [searchResult, setSearchResult] = useState<BedData[]>([])
+  const [coordinate, setCoordinate] = useState<Coordinate | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
   const pageSize = 20
+  const deferredFilters = useDeferredValue(columnFilters)
 
-  // 从URL参数计算版本，无效时返回 null
-  const version = useMemo(() => {
-    const versionParam = params?.version as string
-    if (versionParam === 'grch37') return 'GRCh37' as const
-    if (versionParam === 'grch38') return 'GRCh38' as const
-    return null
-  }, [params?.version])
-
-  // 无效版本时重定向（在 useEffect 中处理，避免渲染副作用）
   useEffect(() => {
-    if (version === null) {
+    if (!version) {
       router.replace('/grch37')
+      return
     }
+
+    let active = true
+    setIsLoading(true)
+    setError(null)
+    setCoordinate(null)
+    setColumnFilters({})
+    setExactMatchModes({})
+    setCurrentPage(1)
+
+    loadBedData(version).then(data => {
+      if (active) setDataset(data)
+    }).catch(error => {
+      if (active) setError(error instanceof Error ? error.message : 'Failed to load data')
+    }).finally(() => {
+      if (active) setIsLoading(false)
+    })
+
+    return () => { active = false }
   }, [version, router])
 
-  // 处理版本切换
-  const handleVersionChange = (newVersion: 'GRCh37' | 'GRCh38') => {
-    const route = newVersion === 'GRCh37' ? '/grch37' : '/grch38'
-    router.push(route)
+  const coordinateMatches = useMemo(
+    () => dataset && coordinate ? findCoordinateMatches(dataset, coordinate) : null,
+    [dataset, coordinate]
+  )
+  const filteredData = useMemo(() => {
+    const rows = coordinateMatches ?? dataset?.rows ?? []
+    const filters = Object.entries(deferredFilters)
+      .filter(([, value]) => value !== '')
+      .map(([column, value]) => ({
+        key: column as keyof BedData,
+        value: value.toLowerCase(),
+        exact: exactMatchModes[column],
+      }))
+    if (filters.length === 0) return rows
+    return rows.filter(row => filters.every(({ key, value, exact }) => {
+      const cell = String(row[key]).toLowerCase()
+      return exact ? cell === value : cell.includes(value)
+    }))
+  }, [dataset, coordinateMatches, deferredFilters, exactMatchModes])
+
+  const handleVersionChange = (version: 'GRCh37' | 'GRCh38') => {
+    router.push(version === 'GRCh37' ? '/grch37' : '/grch38')
   }
 
-  // 加载数据的useEffect - 只在版本变化时触发
-  useEffect(() => {
-    if (!version) return
-
-    const abortController = new AbortController()
-    let isMounted = true
-
-    const loadData = async () => {
-      setIsLoading(true)
-      setError(null)
-      try {
-        const data = await loadBedData(version)
-        if (!isMounted) return
-        setAllData(data)
-        setSearchResult([])
-        setColumnFilters({})
-        setExactMatchModes({})
-        setCurrentPage(1)
-      } catch (err) {
-        if (!isMounted) return
-        console.error('Failed to load data:', err)
-        setError(err instanceof Error ? err.message : 'Failed to load data')
-      } finally {
-        if (isMounted) {
-          setIsLoading(false)
-        }
-      }
-    }
-    loadData()
-
-    return () => {
-      isMounted = false
-      abortController.abort()
-    }
-  }, [version])
-
-  // 处理数据筛选的useEffect
-  useEffect(() => {
-    if (isLoading) return
-
-    let filtered = allData
-
-    // 应用列筛选
-    Object.entries(columnFilters).forEach(([columnId, value]) => {
-      if (value) {
-        const isExactMatch = exactMatchModes[columnId] || false
-        filtered = filtered.filter(item => {
-          const itemValue = String(item[columnId as keyof BedData])
-          const filterValue = value
-
-          if (isExactMatch) {
-            return itemValue.toLowerCase() === filterValue.toLowerCase()
-          } else {
-            return itemValue.toLowerCase().includes(filterValue.toLowerCase())
-          }
-        })
-      }
-    })
-
-    // 如果存在坐标搜索结果，则应用坐标搜索
-    if (searchResult.length > 0) {
-      filtered = filtered.filter(item =>
-        searchResult.some(result =>
-          result.chrom === item.chrom &&
-          result.start === item.start &&
-          result.end === item.end
-        )
-      )
-    }
-
-    setFilteredData(filtered)
-
-    // 重新计算总页数并调整当前页
-    const totalPages = Math.ceil(filtered.length / pageSize)
-    setCurrentPage(prev => {
-      if (prev > totalPages && totalPages > 0) return totalPages
-      if (filtered.length === 0) return 1
-      return prev
-    })
-  }, [allData, columnFilters, exactMatchModes, searchResult, isLoading])
-
   const handleColumnFilter = useCallback((columnId: string, value: string) => {
-    setColumnFilters(prev => ({
-      ...prev,
-      [columnId]: value
-    }))
+    setColumnFilters(previous => ({ ...previous, [columnId]: value }))
     setCurrentPage(1)
   }, [])
 
   const handleExactMatchToggle = useCallback((columnId: string, isExact: boolean) => {
-    setExactMatchModes(prev => ({
-      ...prev,
-      [columnId]: isExact
-    }))
+    setExactMatchModes(previous => ({ ...previous, [columnId]: isExact }))
     setCurrentPage(1)
   }, [])
 
-  const handleCoordinateSearch = useCallback((chrom: string, pos: number, resetPage: boolean) => {
-    if (chrom && pos > 0) {
-      const result = allData
-        .filter(item => item.chrom === chrom && item.start <= pos && item.end >= pos)
-        .sort((a, b) => Math.abs(pos - a.start) - Math.abs(pos - b.start))
-        .slice(0, 1)
-
-      setSearchResult(result)
-      if (resetPage) {
-        setCurrentPage(1)
-      }
-    } else {
-      setSearchResult([])
-    }
-  }, [allData])
+  const handleCoordinateSearch = useCallback((value: Coordinate | null) => {
+    setCoordinate(value)
+    setCurrentPage(1)
+  }, [])
 
   const totalPages = Math.ceil(filteredData.length / pageSize)
-  const paginatedData = filteredData.slice(
+  const currentPage = Math.min(requestedPage, Math.max(totalPages, 1))
+  const paginatedData = coordinate ? filteredData : filteredData.slice(
     (currentPage - 1) * pageSize,
-    currentPage * pageSize
+    currentPage * pageSize,
   )
 
   // 无效版本时显示 loading（等待重定向）
@@ -348,26 +281,26 @@ export default function VersionPage() {
             <div className="min-w-[800px]">
               <DataTable
                 data={paginatedData}
+                sharedCoordinate={coordinate && filteredData.length > 1 ? coordinate : undefined}
+                columnFilters={columnFilters}
                 onColumnFilter={handleColumnFilter}
                 onExactMatchToggle={handleExactMatchToggle}
                 exactMatchModes={exactMatchModes}
               />
-              {paginatedData.length === 0 && (
-                <div className="text-center text-gray-500 py-4">No data found</div>
-               )}
             </div>
           </div>
         </div>
       </div>
 
-      {/* 分页组件 */}
-      <div className="mt-4">
-        <Pagination
-          currentPage={currentPage}
-          totalPages={totalPages}
-          onPageChange={setCurrentPage}
-        />
-      </div>
+      {!coordinate && totalPages > 1 && (
+        <div className="mt-4">
+          <Pagination
+            currentPage={currentPage}
+            totalPages={totalPages}
+            onPageChange={setCurrentPage}
+          />
+        </div>
+      )}
     </main>
   )
 }

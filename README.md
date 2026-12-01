@@ -25,12 +25,16 @@ cd ManeLoca
 
 # database update (option)
 git clone https://github.com/pzweuj/ManeSelectBed.git
-python merge_data.py
+python merge_data.py --source-dir ManeSelectBed
 
 # Run
 npm install
 npm run dev
 ```
+
+Coordinate searches use one-based genomic positions. Shared hits appear as a single expandable row. Column filters and TSV export use the underlying annotations.
+
+To rebuild data from a sibling checkout, run `python merge_data.py --source-dir ../ManeSelectBed`. The source checkout must include the overlap exon files.
 
 ## Shot
 ![preview](preview_shot.png)

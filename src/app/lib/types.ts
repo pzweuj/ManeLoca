@@ -9,3 +9,8 @@ export interface BedData {
     strand: string
     version?: 'GRCh37' | 'GRCh38'
   }
+
+export interface Coordinate {
+  chrom: string
+  pos: number
+}

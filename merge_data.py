@@ -1,47 +1,60 @@
-import os
-import pandas as pd
+import argparse
+import csv
+from collections import defaultdict
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
-# 获取当前脚本的绝对路径
-script_dir = os.path.dirname(os.path.abspath(__file__))
+
+PROJECT = Path(__file__).resolve().parent
 
 
-def merge_bed(exon_bed: str, intron_bed: str, output_bed: str) -> None:
-    """合并 exon 和 intron BED 文件，添加 location 前缀后排序输出。
+def merge_bed(exon_bed: Path, intron_bed: Path, output_bed: Path) -> None:
+    by_chromosome = defaultdict(list)
+    with exon_bed.open(encoding="utf-8", newline="") as source:
+        for chrom, start, end, name, _, strand in csv.reader(source, delimiter="\t"):
+            symbol, refseq, ensembl, number = name.split("|")
+            by_chromosome[chrom].append(
+                (chrom, int(start) + 1, int(end), f"exon{number}", symbol, refseq, ensembl, strand)
+            )
 
-    Args:
-        exon_bed: exon BED 文件路径
-        intron_bed: intron BED 文件路径
-        output_bed: 输出 BED 文件路径
-    """
-    if not os.path.exists(exon_bed):
-        raise FileNotFoundError(f"Exon BED file not found: {exon_bed}")
-    if not os.path.exists(intron_bed):
-        raise FileNotFoundError(f"Intron BED file not found: {intron_bed}")
+    with intron_bed.open(encoding="utf-8", newline="") as source:
+        rows = csv.reader(source, delimiter="\t")
+        next(rows)
+        for chrom, start, end, number, symbol, refseq, ensembl, strand in rows:
+            by_chromosome[chrom].append(
+                (chrom, int(start), int(end), f"intron{number}", symbol, refseq, ensembl, strand)
+            )
 
-    df_exon = pd.read_csv(exon_bed, sep="\t")
-    df_intron = pd.read_csv(intron_bed, sep="\t")
+    target = NamedTemporaryFile(
+        mode="w", encoding="utf-8", newline="", dir=output_bed.parent, delete=False
+    )
+    temporary_path = Path(target.name)
+    try:
+        with target:
+            writer = csv.writer(target, delimiter="\t", lineterminator="\n")
+            for chrom in sorted(by_chromosome):
+                writer.writerows(sorted(by_chromosome[chrom], key=lambda row: row[1]))
+        temporary_path.replace(output_bed)
+    finally:
+        temporary_path.unlink(missing_ok=True)
+    print(f"Merged {sum(map(len, by_chromosome.values()))} rows -> {output_bed}")
 
-    df_exon["location"] = "exon" + df_exon["location"].astype(str)
-    df_intron["location"] = "intron" + df_intron["location"].astype(str)
 
-    # 合并并排序
-    df_merged = pd.concat([df_exon, df_intron])
-    df_sort = df_merged.sort_values(by=["#chrom", "start"], ascending=[True, True])
-    df_sort.to_csv(output_bed, sep="\t", index=False, header=None)
-    print(f"Merged {len(df_sort)} rows -> {output_bed}")
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Build ManeLoca annotation tables.")
+    parser.add_argument("--source-dir", type=Path, default=PROJECT / "ManeSelectBed")
+    args = parser.parse_args()
+
+    output = PROJECT / "public" / "data"
+    output.mkdir(parents=True, exist_ok=True)
+    for assembly in ("GRCh37", "GRCh38"):
+        source = args.source_dir / assembly
+        merge_bed(
+            source / f"Gencode.{assembly}.exon.overlap.bed",
+            source / f"Gencode.{assembly}.intron.bed",
+            output / f"{assembly}.bed",
+        )
 
 
 if __name__ == "__main__":
-    output_dir = os.path.join(script_dir, "public", "data")
-    os.makedirs(output_dir, exist_ok=True)
-
-    merge_bed(
-        os.path.join(script_dir, "ManeSelectBed", "GRCh37", "Gencode.GRCh37.exon.cor.bed"),
-        os.path.join(script_dir, "ManeSelectBed", "GRCh37", "Gencode.GRCh37.intron.bed"),
-        os.path.join(output_dir, "GRCh37.bed"),
-    )
-    merge_bed(
-        os.path.join(script_dir, "ManeSelectBed", "GRCh38", "Gencode.GRCh38.exon.cor.bed"),
-        os.path.join(script_dir, "ManeSelectBed", "GRCh38", "Gencode.GRCh38.intron.bed"),
-        os.path.join(output_dir, "GRCh38.bed"),
-    )
+    main()
